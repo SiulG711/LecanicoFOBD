@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.app.Application
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
 import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -11,6 +14,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mecanico.obd.obd.BleTransport
 import com.mecanico.obd.obd.BluetoothTransport
 import com.mecanico.obd.obd.CodigosLeidos
 import com.mecanico.obd.obd.DemoTransport
@@ -28,6 +32,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 enum class Conexion { DESCONECTADO, CONECTANDO, CONECTADO }
+
+/** Un dispositivo Bluetooth BLE encontrado al buscar. */
+data class DispositivoBle(val dispositivo: BluetoothDevice, val nombre: String)
+
+private fun esProbableObd(nombre: String): Boolean =
+    Regex("OBD|ELM|LINK|VGATE|ICAR|VEEPEAK|SCAN|KONNWEI|CAR", RegexOption.IGNORE_CASE).containsMatchIn(nombre)
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -77,6 +87,77 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun conectarWifi(host: String, puerto: Int) =
         conectarCon(WifiTransport(getApplication<Application>(), host.trim(), puerto), false)
+
+    // ---------- Bluetooth BLE (adaptadores Bluetooth 4.0) ----------
+
+    var bleEncontrados by mutableStateOf<List<DispositivoBle>>(emptyList())
+    var buscandoBle by mutableStateOf(false)
+    private var escaner: BluetoothLeScanner? = null
+    private var callbackEscaneo: ScanCallback? = null
+
+    @SuppressLint("MissingPermission")
+    fun buscarBle() {
+        if (buscandoBle) return
+        val bm = getApplication<Application>().getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val esc = try {
+            bm?.adapter?.bluetoothLeScanner
+        } catch (e: SecurityException) {
+            null
+        }
+        if (esc == null) {
+            mensaje = "Activa el Bluetooth del teléfono para buscar adaptadores."
+            return
+        }
+        bleEncontrados = emptyList()
+        mensaje = ""
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val nombre = result.scanRecord?.deviceName ?: return
+                val d = result.device
+                if (bleEncontrados.none { it.dispositivo.address == d.address }) {
+                    bleEncontrados = (bleEncontrados + DispositivoBle(d, nombre))
+                        .sortedBy { if (esProbableObd(it.nombre)) 0 else 1 }
+                }
+            }
+
+            override fun onScanFailed(errorCode: Int) {
+                buscandoBle = false
+                mensaje = "No se pudo buscar por Bluetooth (código $errorCode)."
+            }
+        }
+        try {
+            esc.startScan(cb)
+        } catch (e: SecurityException) {
+            mensaje = "Falta el permiso de Bluetooth."
+            return
+        }
+        escaner = esc
+        callbackEscaneo = cb
+        buscandoBle = true
+        viewModelScope.launch {
+            delay(10000)
+            detenerBusquedaBle()
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun detenerBusquedaBle() {
+        val cb = callbackEscaneo
+        if (cb != null) {
+            try {
+                escaner?.stopScan(cb)
+            } catch (e: Exception) {
+            }
+        }
+        callbackEscaneo = null
+        escaner = null
+        buscandoBle = false
+    }
+
+    fun conectarBle(d: BluetoothDevice) {
+        detenerBusquedaBle()
+        conectarCon(BleTransport(getApplication<Application>(), d), false)
+    }
 
     fun conectarDemo() = conectarCon(DemoTransport(), true)
 
@@ -221,6 +302,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        detenerBusquedaBle()
         cliente?.cerrar()
         super.onCleared()
     }

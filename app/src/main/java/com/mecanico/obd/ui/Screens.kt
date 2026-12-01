@@ -140,6 +140,19 @@ fun ConectarScreen(vm: MainViewModel) {
         }
     }
 
+    val permisosBle = if (Build.VERSION.SDK_INT >= 31) {
+        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    val lanzadorBle = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.all { it }) {
+            vm.buscarBle()
+        } else {
+            vm.mensaje = "Sin ese permiso no puedo buscar adaptadores Bluetooth BLE."
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -172,8 +185,8 @@ fun ConectarScreen(vm: MainViewModel) {
                 Text(
                     "1. Enchufa el adaptador OBD2 en el puerto que está debajo del volante.\n" +
                         "2. Pon la llave en ON (contacto, sin arrancar el motor).\n" +
-                        "3. En Ajustes de Bluetooth del teléfono empareja el adaptador (clave 1234 o 0000).\n" +
-                        "4. Vuelve aquí y toca Buscar mis adaptadores.",
+                        "3. Si es Bluetooth clásico, empareja el adaptador en Ajustes de Bluetooth (clave 1234 o 0000). Si es BLE no hace falta.\n" +
+                        "4. Vuelve aquí y toca Buscar mis adaptadores (clásico) o Buscar adaptadores BLE.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }
@@ -218,6 +231,48 @@ fun ConectarScreen(vm: MainViewModel) {
                             )
                         }
                         OutlinedButton(onClick = { vm.conectarBluetooth(d) }) { Text("Conectar") }
+                    }
+                }
+            }
+
+            TarjetaSeccion {
+                Text("Adaptador Bluetooth BLE (4.0)", fontWeight = FontWeight.Bold)
+                Text(
+                    "Para adaptadores que dicen BLE o Bluetooth 4.0. No se emparejan en Ajustes: " +
+                        "búscalos aquí y elige el tuyo (suele llamarse OBDII, V-LINK, VEEPEAK o iCar).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        vm.mensaje = ""
+                        val faltan = permisosBle.any {
+                            ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (faltan) {
+                            lanzadorBle.launch(permisosBle)
+                        } else {
+                            vm.buscarBle()
+                        }
+                    },
+                    enabled = !vm.buscandoBle
+                ) { Text(if (vm.buscandoBle) "Buscando..." else "Buscar adaptadores BLE") }
+
+                vm.bleEncontrados.forEach { b ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(b.nombre, fontWeight = FontWeight.Bold)
+                            Text(
+                                b.dispositivo.address,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(onClick = { vm.conectarBle(b.dispositivo) }) { Text("Conectar") }
                     }
                 }
             }
