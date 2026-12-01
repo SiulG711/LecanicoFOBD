@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "LecanicoFOBD"
+rootProject.name = "LeFanicOBD"
 include(":app")
