@@ -108,18 +108,36 @@ fun ProScreen(vm: MainViewModel) {
 
 @Composable
 private fun FilaDato(nombre: String, valor: String, color: Color? = null) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(nombre, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-        Text(
-            valor,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Bold,
-            color = color ?: MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(start = 12.dp)
-        )
+    val colorValor = color ?: MaterialTheme.colorScheme.onSurface
+    if (valor.length > 20) {
+        // Valor largo (por ejemplo el estado del sistema de combustible): va debajo del nombre,
+        // para que el nombre no quede aplastado en una columna angosta.
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(nombre, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                valor,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = colorValor
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(nombre, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Text(
+                valor,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = colorValor,
+                modifier = Modifier.padding(start = 12.dp)
+            )
+        }
     }
 }
 

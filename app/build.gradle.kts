@@ -11,8 +11,8 @@ android {
         applicationId = "com.mecanico.obd"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.2.1"
     }
 
     // Llave fija para las versiones de prueba: así cada versión nueva se instala encima de la anterior
