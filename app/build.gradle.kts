@@ -11,8 +11,19 @@ android {
         applicationId = "com.mecanico.obd"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    // Llave fija para las versiones de prueba: así cada versión nueva se instala encima de la anterior
+    // y no se pierde el historial. (Es solo una llave de prueba, no protege nada secreto.)
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {

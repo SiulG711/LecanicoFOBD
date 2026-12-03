@@ -29,8 +29,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -87,8 +88,14 @@ fun AppRaiz(vm: MainViewModel) {
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3 },
-                    icon = { Icon(Icons.Default.Search, contentDescription = "Síntomas") },
-                    label = { Text("Síntomas") }
+                    icon = { Icon(Icons.Default.Build, contentDescription = "Pro") },
+                    label = { Text("Pro") }
+                )
+                NavigationBarItem(
+                    selected = tab == 4,
+                    onClick = { tab = 4 },
+                    icon = { Icon(Icons.Default.Menu, contentDescription = "Más") },
+                    label = { Text("Más") }
                 )
             }
         }
@@ -100,7 +107,8 @@ fun AppRaiz(vm: MainViewModel) {
                     0 -> ConectarScreen(vm)
                     1 -> CodigosScreen(vm)
                     2 -> EnVivoScreen(vm)
-                    else -> SintomasScreen()
+                    3 -> ProScreen(vm)
+                    else -> MasScreen(vm)
                 }
             }
         }

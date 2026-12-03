@@ -8,16 +8,26 @@ import android.bluetooth.le.BluetoothLeScanner
 import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.content.Context
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.mecanico.obd.data.AnalisisHistorial
+import com.mecanico.obd.data.Carro
+import com.mecanico.obd.data.HistorialStore
+import com.mecanico.obd.data.Registro
+import com.mecanico.obd.data.Reporte
+import com.mecanico.obd.data.ResumenCodigo
+import com.mecanico.obd.data.TipoRegistro
 import com.mecanico.obd.obd.BleTransport
 import com.mecanico.obd.obd.BluetoothTransport
 import com.mecanico.obd.obd.CodigosLeidos
+import com.mecanico.obd.obd.DecodificadorVin
 import com.mecanico.obd.obd.DemoTransport
+import com.mecanico.obd.obd.DiagnosticoPro
 import com.mecanico.obd.obd.EstadoMil
 import com.mecanico.obd.obd.ObdClient
 import com.mecanico.obd.obd.ObdException
@@ -30,6 +40,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 
 enum class Conexion { DESCONECTADO, CONECTANDO, CONECTADO }
 
@@ -58,6 +69,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var enVivo by mutableStateOf(false)
     var pidsMostrar by mutableStateOf<List<PidDef>>(emptyList())
     val vivos = mutableStateMapOf<Int, Double?>()
+
+    // ---------- Historial de reparaciones (se guarda en el teléfono) ----------
+
+    private val almacen = HistorialStore(
+        File(app.filesDir, "historial.tsv"),
+        File(app.filesDir, "carros.tsv")
+    )
+
+    var carros by mutableStateOf(almacen.cargarCarros())
+    var historial by mutableStateOf(almacen.cargarRegistros())
+
+    /** El carro al que están conectados los registros nuevos (se identifica por el VIN). */
+    var carroActual by mutableStateOf<Carro?>(null)
+
+    // ---------- Diagnóstico profesional ----------
+
+    var pro by mutableStateOf(DiagnosticoPro())
+    var proCargando by mutableStateOf(false)
+    var proPaso by mutableStateOf("")
+
+    // ---------- Pruebas activas y registro de comunicación ----------
+
+    var buscandoPruebas by mutableStateOf(false)
+    var resultadoPruebas by mutableStateOf("")
+    var registroCom by mutableStateOf<List<String>>(emptyList())
+    var respuestaConsola by mutableStateOf("")
+    private val logInicio = mutableListOf<String>()
+    private var logReciente: List<String> = emptyList()
 
     private var cliente: ObdClient? = null
     private var trabajoVivo: Job? = null
@@ -164,11 +203,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun conectarCon(transporte: ObdTransport, demo: Boolean) {
         if (conexion == Conexion.CONECTANDO) return
         desconectar()
+        limpiarLog()
+        carroActual = null
         conexion = Conexion.CONECTANDO
         mensaje = ""
         aviso = ""
         modoDemo = demo
         val c = ObdClient(transporte)
+        c.registro = { linea -> agregarLog(linea) }
         viewModelScope.launch {
             try {
                 val nombre = c.conectar()
@@ -187,6 +229,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: ObdException) {
                     mil = null
                 }
+                val vin = try {
+                    c.leerVin()
+                } catch (e: ObdException) {
+                    null
+                }
+                identificarCarro(vin)
             } catch (e: Exception) {
                 val texto = if (e is ObdException) {
                     e.message ?: "No se pudo conectar"
@@ -213,6 +261,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         mil = null
         vivos.clear()
         pidsMostrar = emptyList()
+        pro = DiagnosticoPro()
+        resultadoPruebas = ""
     }
 
     private fun fallo(e: Exception) {
@@ -235,8 +285,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         aviso = ""
         viewModelScope.launch {
             try {
-                codigos = c.leerCodigos()
+                val leidos = c.leerCodigos()
+                codigos = leidos
                 mil = c.estadoMil()
+                registrarLectura(leidos)
             } catch (e: Exception) {
                 fallo(e)
             } finally {
@@ -253,12 +305,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         aviso = ""
         viewModelScope.launch {
             try {
+                val antes = codigos
                 val ok = c.borrarCodigos()
                 if (ok) {
+                    if (antes != null) registrarBorrado(antes)
                     codigos = null
+                    pro = DiagnosticoPro()
                     mil = c.estadoMil()
-                    aviso = "Códigos borrados. Maneja 20 a 30 minutos y toca Leer / verificar otra vez. " +
-                        "Si no regresan, la reparación funcionó."
+                    aviso = "Códigos borrados (quedó anotado en el historial). Maneja 20 a 30 minutos y toca " +
+                        "Leer / verificar otra vez. Si no regresan, la reparación funcionó."
                 } else {
                     mensaje = "El carro no aceptó borrar los códigos. Prueba con el motor apagado y la llave en ON."
                 }
@@ -266,6 +321,266 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 fallo(e)
             } finally {
                 cargando = false
+            }
+        }
+    }
+
+    // ---------- Diagnóstico profesional ----------
+
+    private suspend fun <T> intentar(bloque: suspend () -> T): T? =
+        try {
+            bloque()
+        } catch (e: ObdException) {
+            null
+        }
+
+    /** Lee todo lo que la computadora ofrece y lo deja listo para el reporte. */
+    fun leerProfesional() {
+        val c = cliente ?: return
+        if (proCargando || cargando) return
+        proCargando = true
+        mensaje = ""
+        aviso = ""
+        viewModelScope.launch {
+            try {
+                proPaso = "Comprobando la comunicación..."
+                mil = c.estadoMil()
+
+                proPaso = "Leyendo la identificación del carro..."
+                val vin = intentar { c.leerVin() }
+                val calibracion = intentar { c.leerCalibracion() }
+                val voltaje = intentar { c.voltajeBateria() }
+
+                proPaso = "Leyendo los códigos de falla..."
+                val leidos = c.leerCodigos()
+                codigos = leidos
+
+                proPaso = "Leyendo los datos congelados..."
+                val congelado = intentar { c.leerDatosCongelados() }
+
+                proPaso = "Leyendo los monitores de emisiones..."
+                val monitores = intentar { c.leerMonitores() }
+
+                proPaso = "Leyendo los contadores..."
+                val contadores = intentar { c.leerContadores() } ?: emptyList()
+
+                proPaso = "Tomando una foto de los sensores..."
+                val rpm = intentar { c.leerValor(0x0C) }
+                val sensores = intentar { c.instantanea(pidsMostrar) } ?: emptyList()
+
+                if (vin != null) identificarCarro(vin)
+                pro = DiagnosticoPro(
+                    fecha = System.currentTimeMillis(),
+                    vin = vin,
+                    calibracion = calibracion,
+                    voltaje = voltaje,
+                    motorEncendido = if (rpm != null) rpm > 400.0 else null,
+                    congelado = congelado,
+                    monitores = monitores,
+                    contadores = contadores,
+                    sensores = sensores,
+                    leido = true
+                )
+                registrarLectura(leidos)
+            } catch (e: Exception) {
+                fallo(e)
+            } finally {
+                proCargando = false
+                proPaso = ""
+            }
+        }
+    }
+
+    /** Reporte listo para compartir o guardar. */
+    fun textoReporte(): String {
+        val carro = carroActual
+        val registros = if (carro != null) historial.filter { it.carroId == carro.id } else emptyList()
+        return Reporte.construir(pro, codigos, mil, adaptador, modoDemo, carro, registros)
+    }
+
+    /** Guarda un texto en el archivo que el usuario eligió. */
+    fun guardarArchivo(uri: Uri, texto: String): Boolean {
+        return try {
+            getApplication<Application>().contentResolver.openOutputStream(uri)?.use { salida ->
+                salida.write(texto.toByteArray(Charsets.UTF_8))
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // ---------- Historial de reparaciones ----------
+
+    private fun identificarCarro(vin: String?) {
+        val id = vin ?: "sin-vin"
+        var carro = carros.firstOrNull { it.id == id }
+        if (carro == null) {
+            val nombre = when {
+                modoDemo -> "Carro de demostración"
+                vin == null -> "Carro sin identificar"
+                else -> DecodificadorVin.resumen(DecodificadorVin.decodificar(vin)) ?: ("Carro " + vin.takeLast(6))
+            }
+            carro = Carro(id, nombre)
+            carros = carros + carro
+            almacen.guardarCarros(carros)
+        }
+        carroActual = carro
+    }
+
+    private fun nuevoId(): Long {
+        val ahora = System.currentTimeMillis()
+        val maximo = historial.maxOfOrNull { it.id } ?: 0L
+        return if (ahora > maximo) ahora else maximo + 1
+    }
+
+    private fun agregarRegistro(r: Registro) {
+        historial = historial + r
+        almacen.guardarRegistros(historial)
+    }
+
+    private fun todosLosCodigos(c: CodigosLeidos): List<String> =
+        (c.almacenados + c.pendientes + c.permanentes).distinct()
+
+    /** Guarda una lectura con códigos (no repite la misma lectura si no cambió en las últimas 6 horas). */
+    private fun registrarLectura(c: CodigosLeidos) {
+        val carro = carroActual ?: return
+        val lista = todosLosCodigos(c)
+        if (lista.isEmpty()) return
+        val ahora = System.currentTimeMillis()
+        val ultimo = historial.filter { it.carroId == carro.id }.maxByOrNull { it.fecha }
+        if (ultimo != null && ultimo.tipo == TipoRegistro.LECTURA &&
+            ultimo.codigos.toSet() == lista.toSet() && ahora - ultimo.fecha < 6 * 3600 * 1000L
+        ) return
+        agregarRegistro(Registro(nuevoId(), ahora, carro.id, TipoRegistro.LECTURA, lista, "", null))
+    }
+
+    private fun registrarBorrado(c: CodigosLeidos) {
+        val carro = carroActual ?: return
+        val lista = todosLosCodigos(c)
+        if (lista.isEmpty()) return
+        agregarRegistro(
+            Registro(nuevoId(), System.currentTimeMillis(), carro.id, TipoRegistro.BORRADO, lista, "", null)
+        )
+    }
+
+    /** Anota una reparación (o una nota si no se indican códigos). */
+    fun anotarReparacion(carroId: String, codigosTexto: String, nota: String, kmTexto: String) {
+        if (carroId.isEmpty()) return
+        val formato = Regex("^[PCBU][0-9A-F]{4}$")
+        val lista = codigosTexto.uppercase()
+            .split(Regex("[^A-Z0-9]+"))
+            .filter { formato.matches(it) }
+            .distinct()
+        val km = kmTexto.filter { it.isDigit() }.toIntOrNull()
+        val tipo = if (lista.isEmpty()) TipoRegistro.NOTA else TipoRegistro.REPARACION
+        agregarRegistro(Registro(nuevoId(), System.currentTimeMillis(), carroId, tipo, lista, nota.trim(), km))
+    }
+
+    fun borrarRegistro(id: Long) {
+        historial = historial.filterNot { it.id == id }
+        almacen.guardarRegistros(historial)
+    }
+
+    /** Borra el historial de un carro (y el carro de la lista, salvo que esté conectado ahora). */
+    fun borrarHistorialDe(carroId: String) {
+        historial = historial.filterNot { it.carroId == carroId }
+        almacen.guardarRegistros(historial)
+        val conectadoAhora = conexion == Conexion.CONECTADO && carroActual?.id == carroId
+        if (!conectadoAhora) {
+            carros = carros.filterNot { it.id == carroId }
+            almacen.guardarCarros(carros)
+            if (carroActual?.id == carroId) carroActual = null
+        }
+    }
+
+    fun renombrarCarro(id: String, nombre: String) {
+        val limpio = nombre.trim()
+        if (limpio.isEmpty()) return
+        carros = carros.map { if (it.id == id) it.copy(nombre = limpio) else it }
+        almacen.guardarCarros(carros)
+        if (carroActual?.id == id) carroActual = carros.firstOrNull { it.id == id }
+    }
+
+    fun registrosDe(carroId: String?): List<Registro> {
+        if (carroId == null) return emptyList()
+        return historial.filter { it.carroId == carroId }.sortedByDescending { it.fecha }
+    }
+
+    /** Resumen de un código en el carro conectado: cuántas veces salió y si regresó. */
+    fun resumenDeCodigo(codigo: String): ResumenCodigo? {
+        val id = carroActual?.id ?: return null
+        return AnalisisHistorial.resumenDe(codigo, historial.filter { it.carroId == id })
+    }
+
+    fun textoHistorial(carroId: String?): String {
+        val carro = carros.firstOrNull { it.id == carroId }
+        return Reporte.historialTexto(carro, registrosDe(carroId))
+    }
+
+    // ---------- Pruebas activas ----------
+
+    /** Solo pregunta qué pruebas estándar admite el carro; no activa nada. */
+    fun buscarPruebasEstandar() {
+        val c = cliente ?: return
+        if (buscandoPruebas || cargando || proCargando) return
+        buscandoPruebas = true
+        resultadoPruebas = ""
+        viewModelScope.launch {
+            try {
+                val lista = c.pruebasEstandarAdmitidas()
+                resultadoPruebas = if (lista.isEmpty()) {
+                    "Este carro no admite pruebas por el modo estándar (modo 08). Es lo normal: " +
+                        "casi todos los carros necesitan órdenes propias de la marca."
+                } else {
+                    "Este carro admite estas pruebas estándar: " +
+                        lista.joinToString(", ") { "%02X".format(it) } +
+                        ". Anota los números y mándamelos: con ellos puedo preparar la prueba."
+                }
+            } catch (e: ObdException) {
+                resultadoPruebas = "No se pudo consultar: " + (e.message ?: "error de comunicación")
+            } finally {
+                buscandoPruebas = false
+            }
+        }
+    }
+
+    // ---------- Registro de comunicación ----------
+
+    private fun agregarLog(linea: String) {
+        if (logInicio.size < 120) {
+            logInicio.add(linea)
+        } else {
+            logReciente = (logReciente + linea).takeLast(180)
+        }
+        registroCom = if (logReciente.isEmpty()) {
+            logInicio.toList()
+        } else {
+            logInicio + "... (se omiten líneas intermedias) ..." + logReciente
+        }
+    }
+
+    fun limpiarLog() {
+        logInicio.clear()
+        logReciente = emptyList()
+        registroCom = emptyList()
+    }
+
+    fun textoRegistro(): String =
+        "LeFanicOBD - registro de comunicación\n" + registroCom.joinToString("\n")
+
+    /** Consola de solo lectura (el cliente rechaza cualquier comando que modifique algo). */
+    fun enviarConsola(texto: String) {
+        val c = cliente
+        if (c == null) {
+            respuestaConsola = "Primero conecta el adaptador."
+            return
+        }
+        viewModelScope.launch {
+            respuestaConsola = try {
+                c.comandoLectura(texto)
+            } catch (e: ObdException) {
+                e.message ?: "Error"
             }
         }
     }

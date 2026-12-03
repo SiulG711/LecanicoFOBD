@@ -35,13 +35,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.mecanico.obd.data.AnalisisHistorial
 import com.mecanico.obd.data.FaultDatabase
 import com.mecanico.obd.data.Falla
+import com.mecanico.obd.data.ResumenCodigo
+import com.mecanico.obd.data.formatoDia
 
 @Composable
 fun CodigosScreen(vm: MainViewModel) {
     var abierto by remember { mutableStateOf<String?>(null) }
     var confirmar by remember { mutableStateOf(false) }
+    var anotando by remember { mutableStateOf<String?>(null) }
     BackHandler(enabled = abierto != null) { abierto = null }
 
     val seleccionado = abierto
@@ -51,7 +55,12 @@ fun CodigosScreen(vm: MainViewModel) {
             Aviso("Primero conecta el adaptador (o el carro de demostración) en la pestaña Conectar.")
         }
     } else if (seleccionado != null) {
-        DetalleFalla(FaultDatabase.buscar(seleccionado)) { abierto = null }
+        DetalleFalla(
+            f = FaultDatabase.buscar(seleccionado),
+            resumen = vm.resumenDeCodigo(seleccionado),
+            onVolver = { abierto = null },
+            onReparado = { if (vm.carroActual != null) anotando = seleccionado }
+        )
     } else {
         ListaCodigos(vm, onAbrir = { abierto = it }, onBorrar = { confirmar = true })
     }
@@ -62,8 +71,9 @@ fun CodigosScreen(vm: MainViewModel) {
             title = { Text("¿Borrar los códigos?") },
             text = {
                 Text(
-                    "Se apaga la luz Check Engine y se borran los datos de la falla. " +
-                        "Anota los códigos antes de borrar. Si el problema no estaba arreglado, los códigos volverán a aparecer."
+                    "Se apaga la luz Check Engine y se borran los datos de la falla (también los datos " +
+                        "congelados y el estado de los monitores). Los códigos quedan anotados en el historial. " +
+                        "Si el problema no estaba arreglado, los códigos volverán a aparecer."
                 )
             },
             confirmButton = {
@@ -76,6 +86,12 @@ fun CodigosScreen(vm: MainViewModel) {
                 TextButton(onClick = { confirmar = false }) { Text("Cancelar") }
             }
         )
+    }
+
+    val porAnotar = anotando
+    val idCarro = vm.carroActual?.id
+    if (porAnotar != null && idCarro != null) {
+        DialogoReparacion(vm, idCarro, listOf(porAnotar)) { anotando = null }
     }
 }
 
@@ -136,15 +152,15 @@ private fun ListaCodigos(vm: MainViewModel, onAbrir: (String) -> Unit, onBorrar:
                     "olores), mira la pestaña Síntomas."
             )
         } else {
-            SeccionCodigos("Almacenados (fallas confirmadas)", cod.almacenados, onAbrir)
-            SeccionCodigos("Pendientes (se detectaron una vez, aún sin confirmar)", cod.pendientes, onAbrir)
-            SeccionCodigos("Permanentes (se quitan solos cuando se repara de verdad)", cod.permanentes, onAbrir)
+            SeccionCodigos("Almacenados (fallas confirmadas)", cod.almacenados, vm, onAbrir)
+            SeccionCodigos("Pendientes (se detectaron una vez, aún sin confirmar)", cod.pendientes, vm, onAbrir)
+            SeccionCodigos("Permanentes (se quitan solos cuando se repara de verdad)", cod.permanentes, vm, onAbrir)
         }
     }
 }
 
 @Composable
-private fun SeccionCodigos(titulo: String, codigos: List<String>, onAbrir: (String) -> Unit) {
+private fun SeccionCodigos(titulo: String, codigos: List<String>, vm: MainViewModel, onAbrir: (String) -> Unit) {
     if (codigos.isEmpty()) return
     Text(titulo, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
     codigos.forEach { codigo ->
@@ -170,6 +186,14 @@ private fun SeccionCodigos(titulo: String, codigos: List<String>, onAbrir: (Stri
                     EtiquetaGravedad(f.gravedad)
                 }
                 Text(f.titulo, style = MaterialTheme.typography.bodyMedium)
+                val regreso = AnalisisHistorial.avisoDeRegreso(vm.resumenDeCodigo(codigo))
+                if (regreso != null) {
+                    Text(
+                        "⚠ $regreso",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 Text(
                     "Toca para ver causas y cómo repararlo",
                     style = MaterialTheme.typography.bodySmall,
@@ -181,7 +205,7 @@ private fun SeccionCodigos(titulo: String, codigos: List<String>, onAbrir: (Stri
 }
 
 @Composable
-fun DetalleFalla(f: Falla, onVolver: () -> Unit) {
+fun DetalleFalla(f: Falla, resumen: ResumenCodigo?, onVolver: () -> Unit, onReparado: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -199,6 +223,29 @@ fun DetalleFalla(f: Falla, onVolver: () -> Unit) {
         )
         Text(f.titulo, style = MaterialTheme.typography.titleMedium)
         EtiquetaGravedad(f.gravedad)
+
+        if (resumen != null) {
+            TarjetaSeccion {
+                Text("Historial de este código en tu carro", fontWeight = FontWeight.Bold)
+                Text(
+                    "Ha salido ${resumen.episodios} ${if (resumen.episodios == 1) "vez" else "veces"}. " +
+                        "Primera lectura: ${formatoDia(resumen.primera)}.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                val regreso = AnalisisHistorial.avisoDeRegreso(resumen)
+                if (regreso != null) {
+                    Text(regreso, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                }
+                val rep = resumen.reparacion
+                if (rep != null && rep.nota.isNotBlank()) {
+                    Text(
+                        "Última reparación anotada (${formatoDia(rep.fecha)}): ${rep.nota}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                }
+            }
+        }
 
         if (f.generico) {
             Aviso(
@@ -228,6 +275,10 @@ fun DetalleFalla(f: Falla, onVolver: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         f.pasos.forEachIndexed { i, p -> PasoItem(i + 1, p) }
+
+        OutlinedButton(onClick = onReparado, modifier = Modifier.fillMaxWidth()) {
+            Text("Ya lo reparé: anotarlo en el historial")
+        }
 
         Aviso(
             "Cuando termines: vuelve a Códigos y toca Borrar códigos. Luego maneja 20 a 30 minutos y " +
